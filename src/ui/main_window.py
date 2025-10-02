@@ -2,12 +2,13 @@
 import sys
 import os
 from pathlib import Path
+from datetime import datetime
 from PySide6.QtWidgets import (
     QMainWindow, QDockWidget, QWidget, QVBoxLayout,
     QMenuBar, QMenu, QToolBar, QStatusBar, QFileDialog,
     QMessageBox, QLabel, QTabWidget
 )
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer, QMetaObject
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 import logging
 
@@ -15,6 +16,7 @@ from src.models import ProjectConfig, SlaveConfig, ServerConfig, DataListConfig
 from src.ui.project_explorer import ProjectExplorer
 from src.ui.properties_panel import PropertiesPanel
 from src.ui.console_panel import ConsolePanel
+from src.ui.data_viewer import DataViewer
 from src.ui.dialogs import (
     SerialConfigDialog,
     SlaveDialog,
@@ -41,6 +43,7 @@ class MainWindow(QMainWindow):
         self.project_file_path = None
         self.is_connected = False
         self.serial_server = None
+        self.server_context = None  # Store context for live data viewing
         
         self.setup_ui()
         self.setup_menus()
@@ -48,8 +51,9 @@ class MainWindow(QMainWindow):
         self.setup_statusbar()
         self.connect_signals()
         
-        # Create new project by default
-        self.new_project()
+        # Start with empty project (no dialog)
+        self.project = None
+        self.update_window_title()
         
         logger.info("BSAP Simulator Pro started")
     
@@ -58,11 +62,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("BSAP Simulator Pro")
         self.setMinimumSize(1200, 800)
         
-        # Central widget - tabbed editor area
-        self.central_tabs = QTabWidget()
-        self.central_tabs.setTabsClosable(True)
-        self.central_tabs.setMovable(True)
-        self.setCentralWidget(self.central_tabs)
+        # Central widget - data viewer
+        self.data_viewer = DataViewer()
+        self.setCentralWidget(self.data_viewer)
         
         # Project Explorer (left dock)
         self.explorer_dock = QDockWidget("Project Explorer", self)
@@ -245,6 +247,9 @@ class MainWindow(QMainWindow):
         self.explorer.slave_selected.connect(self.on_slave_selected)
         self.explorer.server_selected.connect(self.on_server_selected)
         self.explorer.list_selected.connect(self.on_list_selected)
+        
+        # Data viewer signals
+        self.data_viewer.edit_requested.connect(self.edit_list)
     
     def new_project(self):
         """Create a new project."""
@@ -261,8 +266,18 @@ class MainWindow(QMainWindow):
         self.explorer.load_project(self.project)
         self.properties.show_empty()
         
-        self.setWindowTitle(f"BSAP Simulator Pro - {project_name}")
+        self.update_window_title()
         logger.info(f"New project created: {project_name}")
+    
+    def update_window_title(self):
+        """Update window title based on current project."""
+        if self.project:
+            title = f"BSAP Simulator Pro - {self.project.project_name}"
+            if self.project_file_path:
+                title += f" [{self.project_file_path}]"
+        else:
+            title = "BSAP Simulator Pro"
+        self.setWindowTitle(title)
     
     def open_project(self):
         """Open an existing project."""
@@ -285,7 +300,7 @@ class MainWindow(QMainWindow):
             self.explorer.load_project(self.project)
             self.properties.show_empty()
             
-            self.setWindowTitle(f"BSAP Simulator Pro - {self.project.project_name}")
+            self.update_window_title()
             logger.info(f"Project opened: {filename}")
             self.statusbar.showMessage(f"Opened {filename}", 5000)
         except Exception as e:
@@ -368,49 +383,106 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "No Project", "Please create or open a project first.")
             return
         
+        # Validate project configuration
+        if not self.project.slaves:
+            QMessageBox.warning(
+                self, 
+                "No Slaves", 
+                "Please add at least one slave to the project before connecting."
+            )
+            return
+        
+        if not self.project.serial_config:
+            QMessageBox.warning(
+                self, 
+                "No Serial Config", 
+                "Please configure serial port settings first (Tools > Serial Config)."
+            )
+            return
+        
+        # Start a new log session
+        session_name = f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        if self.project:
+            session_name = f"{self.project.project_name}_{session_name}"
+        
+        log_file = self.console.start_log_session(session_name)
+        if log_file:
+            logger.info(f"Started log session: {log_file}")
+        
         try:
-            # Import and create serial server
-            sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
-            from pybsap.datastore.context import BsapServerContext, BsapSlaveContext
-            from pybsap.datastore.store import BsapDataList
-            from pybsap.server.serial_server import SerialBsapServer
-            from pybsap.datastore.context import BsapServer
+            # Import pybsap modules with error handling
+            logger.info("Importing pybsap modules...")
+            try:
+                sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+                from pybsap.datastore.context import BsapServerContext, BsapSlaveContext
+                from pybsap.datastore.store import BsapDataList
+                from pybsap.server.serial_server import SerialBsapServer
+                from pybsap.datastore.context import BsapServer
+                logger.info("Successfully imported pybsap modules")
+            except ImportError as e:
+                raise Exception(f"Failed to import pybsap library. Please ensure pybsap is installed.\nError: {str(e)}")
             
             # Create server context from project
+            logger.info("Building server context...")
             context = BsapServerContext(single=False)
             
             for slave in self.project.slaves:
-                slave_context = BsapSlaveContext(slave_id=slave.slave_id)
-                
-                # Add data lists
-                for data_list in slave.data_lists:
-                    bsap_list = BsapDataList(
-                        struct_num=data_list.struct_num,
-                        values=data_list.values
-                    )
-                    slave_context.add_data_struct("lists", bsap_list)
-                
-                # Add servers
-                for server in slave.servers:
-                    bsap_server = BsapServer(
-                        server_id=server.server_id,
-                        struct_type=server.struct_type,
-                        server_struct_num=server.server_struct_num,
-                        client_struct_num=server.client_struct_num
-                    )
-                    slave_context.add_server(bsap_server)
-                
-                context.add_slave(slave.slave_id, slave_context)
+                try:
+                    logger.info(f"Configuring slave {slave.slave_id}...")
+                    slave_context = BsapSlaveContext(slave_id=slave.slave_id)
+                    
+                    # Add data lists
+                    for data_list in slave.data_lists:
+                        try:
+                            bsap_list = BsapDataList(
+                                struct_num=data_list.struct_num,
+                                values=data_list.values
+                            )
+                            slave_context.add_data_struct("lists", bsap_list)
+                            logger.debug(f"Added data list {data_list.struct_num} to slave {slave.slave_id}")
+                        except Exception as e:
+                            logger.error(f"Error adding data list {data_list.struct_num} to slave {slave.slave_id}: {str(e)}")
+                            raise Exception(f"Failed to configure data list {data_list.struct_num} for slave {slave.slave_id}: {str(e)}")
+                    
+                    # Add servers
+                    for server in slave.servers:
+                        try:
+                            bsap_server = BsapServer(
+                                server_id=server.server_id,
+                                struct_type=server.struct_type,
+                                server_struct_num=server.server_struct_num,
+                                client_struct_num=server.client_struct_num
+                            )
+                            slave_context.add_server(bsap_server)
+                            logger.debug(f"Added server {server.server_id} to slave {slave.slave_id}")
+                        except Exception as e:
+                            logger.error(f"Error adding server {server.server_id} to slave {slave.slave_id}: {str(e)}")
+                            raise Exception(f"Failed to configure server {server.server_id} for slave {slave.slave_id}: {str(e)}")
+                    
+                    context.add_slave(slave.slave_id, slave_context)
+                    logger.info(f"Successfully configured slave {slave.slave_id}")
+                    
+                except Exception as e:
+                    logger.error(f"Error configuring slave {slave.slave_id}: {str(e)}")
+                    raise Exception(f"Failed to configure slave {slave.slave_id}: {str(e)}")
             
             # Create serial server
             config = self.project.serial_config
-            self.serial_server = SerialBsapServer(
-                context=context,
-                address=list(context.slaves()),
-                serial_port=config.port,
-                baudrate=config.baudrate
-            )
+            logger.info(f"Creating serial server on {config.port} @ {config.baudrate}...")
             
+            try:
+                self.serial_server = SerialBsapServer(
+                    context=context,
+                    address=list(context.slaves()),
+                    serial_port=config.port,
+                    baudrate=config.baudrate
+                )
+                logger.info("Serial server created successfully")
+            except Exception as e:
+                raise Exception(f"Failed to create serial server on {config.port}.\nEnsure the port is not in use and you have permissions.\nError: {str(e)}")
+            
+            # Store context for live data viewing
+            self.server_context = context
             self.is_connected = True
             self.connect_btn.setText("Disconnect")
             self.connect_action.setText("&Disconnect")
@@ -424,36 +496,206 @@ class MainWindow(QMainWindow):
             import threading
             self.server_thread = threading.Thread(target=self.handle_serial, daemon=True)
             self.server_thread.start()
+            logger.info("Serial handler thread started")
             
         except Exception as e:
-            QMessageBox.critical(self, "Connection Error", f"Failed to connect:\n{str(e)}")
-            logger.error(f"Connection error: {str(e)}")
+            # Clean up on error
+            self.is_connected = False
+            self.server_context = None
+            if self.serial_server:
+                try:
+                    self.serial_server.close()
+                except:
+                    pass
+                self.serial_server = None
+            
+            # End log session on error
+            self.console.end_log_session()
+            
+            error_msg = f"Failed to connect:\n{str(e)}"
+            QMessageBox.critical(self, "Connection Error", error_msg)
+            logger.error(f"Connection error: {str(e)}", exc_info=True)
+            self.statusbar.showMessage("Connection failed", 5000)
     
     def disconnect(self):
         """Disconnect from serial port."""
+        logger.info("Disconnecting...")
+        
+        # Set flag first to stop the handler loop
+        self.is_connected = False
+        
+        # Stop live data updates in viewer
+        self.data_viewer.stop_live_updates()
+        
+        # Close serial server with error handling
         if self.serial_server:
             try:
+                logger.info("Closing serial server...")
                 self.serial_server.close()
-            except:
-                pass
-            self.serial_server = None
+                logger.info("Serial server closed successfully")
+            except Exception as e:
+                logger.error(f"Error closing serial server: {str(e)}", exc_info=True)
+                # Don't show error dialog for disconnect issues, just log them
+            finally:
+                self.serial_server = None
+                self.server_context = None
         
-        self.is_connected = False
+        # Wait for thread to finish (with timeout)
+        if hasattr(self, 'server_thread') and self.server_thread and self.server_thread.is_alive():
+            try:
+                logger.info("Waiting for server thread to finish...")
+                self.server_thread.join(timeout=2.0)
+                if self.server_thread.is_alive():
+                    logger.warning("Server thread did not finish in time")
+                else:
+                    logger.info("Server thread finished")
+            except Exception as e:
+                logger.error(f"Error waiting for thread: {str(e)}")
+        
+        # Update UI
         self.connect_btn.setText("Connect")
         self.connect_action.setText("&Connect")
         self.connection_label.setText("Disconnected")
         self.connection_label.setStyleSheet("")
         
         logger.info("Disconnected")
+        
+        # End log session with error handling
+        try:
+            self.console.end_log_session()
+        except Exception as e:
+            logger.error(f"Error ending log session: {str(e)}")
+        
         self.statusbar.showMessage("Disconnected", 5000)
     
+    def _handle_serial_error(self, error_msg: str):
+        """Handle serial errors from background thread (called via Qt signal)."""
+        logger.error(f"Serial communication failed: {error_msg}")
+        
+        # Disconnect if still connected
+        if self.is_connected:
+            self.disconnect()
+        
+        # Show error message to user
+        QMessageBox.critical(
+            self,
+            "Serial Communication Error",
+            f"Serial communication has failed after multiple retries:\n\n{error_msg}\n\nThe connection has been closed."
+        )
+        
+        self.statusbar.showMessage("Connection failed - see log for details", 10000)
+    
     def handle_serial(self):
-        """Handle serial communication in background."""
-        while self.is_connected and self.serial_server:
-            try:
-                self.serial_server.handle()
-            except Exception as e:
-                logger.error(f"Serial communication error: {str(e)}")
+        """Handle serial communication in background.
+        
+        Note: This is a SLAVE/SERVER that waits for requests from a master.
+        The handle() call will block waiting for incoming messages, which is
+        the correct behavior. It may wait indefinitely until a master sends
+        a request - this is NOT an error or infinite loop!
+        """
+        logger.info("Serial handler thread started - waiting for master requests...")
+        error_count = 0
+        max_consecutive_errors = 10
+        import time
+        
+        try:
+            while self.is_connected and self.serial_server:
+                try:
+                    # Call handle() - this will block waiting for messages from master
+                    # This is the correct behavior for a slave/server!
+                    self.serial_server.handle()
+                    error_count = 0  # Reset error count on successful message handling
+                    
+                except AttributeError as e:
+                    # Handle case where serial_server becomes None during operation
+                    logger.warning(f"Serial server attribute error (likely disconnecting): {str(e)}")
+                    break
+                
+                except IOError as e:
+                    # Handle serial I/O errors from pybsap's _recv_() method
+                    error_count += 1
+                    logger.error(f"Serial I/O error from pybsap: {str(e)}", exc_info=True)
+                    
+                    if error_count >= max_consecutive_errors:
+                        logger.error(f"Too many consecutive I/O errors ({error_count}), stopping handler")
+                        QMetaObject.invokeMethod(
+                            self,
+                            "_handle_serial_error",
+                            Qt.QueuedConnection,
+                            f"Repeated serial I/O errors: {str(e)}"
+                        )
+                        break
+                    
+                    time.sleep(0.5)
+                    
+                except OSError as e:
+                    # Handle serial port errors (disconnected, permissions, etc.)
+                    error_count += 1
+                    logger.error(f"Serial port OS error: {str(e)}", exc_info=True)
+                    
+                    if error_count >= max_consecutive_errors:
+                        logger.error(f"Too many consecutive OS errors ({error_count}), stopping handler")
+                        QMetaObject.invokeMethod(
+                            self,
+                            "_handle_serial_error",
+                            Qt.QueuedConnection,
+                            f"Serial port OS error: {str(e)}"
+                        )
+                        break
+                    
+                    time.sleep(0.5)
+                
+                except (ValueError, TypeError, KeyError) as e:
+                    # Handle data parsing/validation errors from pybsap message processing
+                    error_count += 1
+                    logger.error(f"Data processing error in pybsap: {type(e).__name__}: {str(e)}", exc_info=True)
+                    
+                    if error_count >= max_consecutive_errors:
+                        logger.error(f"Too many data processing errors ({error_count}), stopping handler")
+                        QMetaObject.invokeMethod(
+                            self,
+                            "_handle_serial_error",
+                            Qt.QueuedConnection,
+                            f"Repeated message parsing errors: {type(e).__name__}: {str(e)}"
+                        )
+                        break
+                    
+                    # These errors might be from bad data - continue trying
+                    time.sleep(0.1)
+                    
+                except Exception as e:
+                    # Handle any other unexpected errors from deep within pybsap
+                    error_count += 1
+                    error_type = type(e).__name__
+                    logger.error(
+                        f"Unexpected {error_type} in serial handler: {str(e)}\n"
+                        f"This error originated from pybsap library code",
+                        exc_info=True
+                    )
+                    
+                    if error_count >= max_consecutive_errors:
+                        logger.error(f"Too many consecutive errors ({error_count}), stopping handler")
+                        QMetaObject.invokeMethod(
+                            self,
+                            "_handle_serial_error",
+                            Qt.QueuedConnection,
+                            f"Repeated {error_type} errors: {str(e)}"
+                        )
+                        break
+                    
+                    time.sleep(0.5)
+                    
+        except Exception as e:
+            # Catch-all for any errors in the handler itself (not from pybsap)
+            logger.error(f"Fatal error in serial handler thread: {str(e)}", exc_info=True)
+            QMetaObject.invokeMethod(
+                self,
+                "_handle_serial_error",
+                Qt.QueuedConnection,
+                f"Fatal handler error: {str(e)}"
+            )
+        finally:
+            logger.info("Serial handler thread exiting")
     
     # Slave operations
     def add_slave(self):
@@ -661,12 +903,22 @@ class MainWindow(QMainWindow):
         logger.info(f"Data list {data_list.struct_num} saved for slave {slave_id}")
     
     def on_list_selected(self, slave_id: int, struct_num: int):
-        """Handle data list selection."""
+        """Handle data list selection - show in data viewer."""
         slave = self.project.get_slave(slave_id)
         if slave:
             data_list = slave.get_data_list(struct_num)
             if data_list:
+                # Show properties in properties panel
                 self.properties.show_list_properties(data_list)
+                
+                # Show data in central viewer (with live updates if connected)
+                self.data_viewer.show_data_list(
+                    slave_id=slave_id,
+                    struct_num=struct_num,
+                    initial_values=data_list.values,
+                    context=self.server_context,
+                    is_connected=self.is_connected
+                )
     
     # Export/Import operations
     def export_slave_dialog(self, slave_id: int):
@@ -817,11 +1069,31 @@ class MainWindow(QMainWindow):
     
     def closeEvent(self, event):
         """Handle window close event."""
-        if self.project and not self.confirm_discard_changes():
-            event.ignore()
-            return
+        logger.info("Application closing...")
         
-        if self.is_connected:
-            self.disconnect()
-        
-        event.accept()
+        try:
+            # Only confirm if there's a project with potential changes
+            if self.project and self.project_file_path and not self.confirm_discard_changes():
+                event.ignore()
+                return
+            
+            if self.is_connected:
+                try:
+                    logger.info("Disconnecting before closing...")
+                    self.disconnect()
+                except Exception as e:
+                    logger.error(f"Error disconnecting on close: {str(e)}", exc_info=True)
+            
+            # End any active log session
+            try:
+                self.console.end_log_session()
+            except Exception as e:
+                logger.error(f"Error ending log session on close: {str(e)}")
+            
+            logger.info("Application closed successfully")
+            event.accept()
+            
+        except Exception as e:
+            logger.error(f"Error during application close: {str(e)}", exc_info=True)
+            # Accept anyway to allow closing
+            event.accept()

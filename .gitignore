@@ -24,6 +24,7 @@ Thumbs.db
 projects/
 *.bsap
 temp/
+logs/
 
 # Virtual environment
 venv/
