@@ -1,4 +1,4 @@
-"""Properties panel for BSAP Simulator Pro."""
+"""Properties panel for BSAP Simulator."""
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QLabel,
     QScrollArea, QFrame
@@ -24,9 +24,11 @@ class PropertiesPanel(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background-color: #1E1E1E; }")
         
         # Properties widget
         self.properties_widget = QWidget()
+        self.properties_widget.setStyleSheet("QWidget { background-color: #1E1E1E; color: #CCCCCC; }")
         self.properties_layout = QFormLayout(self.properties_widget)
         
         scroll.setWidget(self.properties_widget)

@@ -1,4 +1,4 @@
-"""Main window for BSAP Simulator Pro."""
+"""Main window for BSAP Simulator."""
 import sys
 import os
 from pathlib import Path
@@ -55,11 +55,11 @@ class MainWindow(QMainWindow):
         self.project = None
         self.update_window_title()
         
-        logger.info("BSAP Simulator Pro started")
+        logger.info("BSAP Simulator started")
     
     def setup_ui(self):
         """Set up the user interface."""
-        self.setWindowTitle("BSAP Simulator Pro")
+        self.setWindowTitle("BSAP Simulator")
         self.setMinimumSize(1200, 800)
         
         # Central widget - data viewer
@@ -272,11 +272,11 @@ class MainWindow(QMainWindow):
     def update_window_title(self):
         """Update window title based on current project."""
         if self.project:
-            title = f"BSAP Simulator Pro - {self.project.project_name}"
+            title = f"BSAP Simulator - {self.project.project_name}"
             if self.project_file_path:
                 title += f" [{self.project_file_path}]"
         else:
-            title = "BSAP Simulator Pro"
+            title = "BSAP Simulator"
         self.setWindowTitle(title)
     
     def open_project(self):
@@ -1049,8 +1049,8 @@ class MainWindow(QMainWindow):
         """Show about dialog."""
         QMessageBox.about(
             self,
-            "About BSAP Simulator Pro",
-            "<h2>BSAP Simulator Pro</h2>"
+            "About BSAP Simulator",
+            "<h2>BSAP Simulator</h2>"
             "<p>A professional-grade GUI application for BSAP (Bristol Standard Asynchronous Protocol) simulation and testing.</p>"
             "<p><b>Features:</b></p>"
             "<ul>"

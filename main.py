@@ -1,9 +1,10 @@
-"""BSAP Simulator Pro - Professional GUI for BSAP Protocol Simulation."""
+"""BSAP Simulator - Professional GUI for BSAP Protocol Simulation."""
 import sys
 import os
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 import logging
 
 # Add parent directory to path so we can import pybsap
@@ -38,8 +39,13 @@ def main():
     
     # Create application
     app = QApplication(sys.argv)
-    app.setApplicationName("BSAP Simulator Pro")
+    app.setApplicationName("BSAP Simulator")
     app.setOrganizationName("BSAP")
+    
+    # Set application icon
+    icon_path = Path(__file__).parent / "src" / "resources" / "images" / "icon.svg"
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
     
     # Enable high DPI scaling
     if hasattr(Qt, 'AA_EnableHighDpiScaling'):
